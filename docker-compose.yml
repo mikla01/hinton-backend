@@ -1,0 +1,95 @@
+# HINTON Backend — Personal AI Life Assistant (Health, Inbox, Notes, Tasks, Obsidian, Notifications)
+# Joins external `bet_network` alongside SMITH and Hermes using distinct service names
+# (`hinton_backend`, `hinton_postgres`, `hinton_redis`) so there is zero DNS collision.
+
+services:
+  hinton_backend:
+    build: .
+    image: hinton-backend:latest
+    container_name: hinton_backend
+    env_file: .env
+    entrypoint: ["sh", "entrypoint.sh"]
+    command: ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3"]
+    volumes:
+      - hinton_media:/app/media
+    depends_on:
+      hinton_postgres:
+        condition: service_healthy
+      hinton_redis:
+        condition: service_started
+    networks:
+      - bet_network
+    restart: unless-stopped
+
+  hinton_postgres:
+    image: postgres:16-alpine
+    container_name: hinton_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - hinton_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bet_network
+    restart: unless-stopped
+
+  hinton_redis:
+    image: redis:7-alpine
+    container_name: hinton_redis
+    command: ["redis-server", "--save", "60", "1", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - hinton_redis_data:/data
+    networks:
+      - bet_network
+    restart: unless-stopped
+
+  hinton_worker:
+    image: hinton-backend:latest
+    container_name: hinton_worker
+    env_file: .env
+    entrypoint: ["sh", "wait-for-db.sh"]
+    command: ["celery", "-A", "config", "worker", "--loglevel=info", "--concurrency=2"]
+    volumes:
+      - hinton_media:/app/media
+    depends_on:
+      hinton_postgres:
+        condition: service_healthy
+      hinton_redis:
+        condition: service_started
+      hinton_backend:
+        condition: service_started
+    networks:
+      - bet_network
+    restart: unless-stopped
+
+  hinton_beat:
+    image: hinton-backend:latest
+    container_name: hinton_beat
+    env_file: .env
+    entrypoint: ["sh", "wait-for-db.sh"]
+    command: ["celery", "-A", "config", "beat", "--loglevel=info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"]
+    depends_on:
+      hinton_postgres:
+        condition: service_healthy
+      hinton_redis:
+        condition: service_started
+      hinton_backend:
+        condition: service_started
+    networks:
+      - bet_network
+    restart: unless-stopped
+
+volumes:
+  hinton_postgres_data:
+  hinton_redis_data:
+  hinton_media:
+
+networks:
+  bet_network:
+    external: true
