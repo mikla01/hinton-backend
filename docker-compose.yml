@@ -18,7 +18,9 @@ services:
       hinton_redis:
         condition: service_started
     networks:
-      - bet_network
+      bet_network:
+        aliases:
+          - hinton-backend
     restart: unless-stopped
 
   hinton_postgres:
