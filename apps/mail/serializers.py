@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from rest_framework import serializers
 
 from apps.common.crypto import encrypt_secret
@@ -83,6 +85,7 @@ class TrustedSourceSerializer(serializers.ModelSerializer):
 
 class EmailRecordSerializer(serializers.ModelSerializer):
     trusted_source_name = serializers.CharField(source="trusted_source.name", read_only=True, default="")
+    gmail_url = serializers.SerializerMethodField()
 
     class Meta:
         model = EmailRecord
@@ -100,6 +103,17 @@ class EmailRecordSerializer(serializers.ModelSerializer):
             "status",
             "trusted_source",
             "trusted_source_name",
+            "gmail_url",
             "created_at",
         ]
         read_only_fields = ["id", "sender", "subject", "received_at", "snippet", "created_at"]
+
+    def get_gmail_url(self, obj: EmailRecord) -> str:
+        mid = (obj.message_id or "").strip()
+        if not mid:
+            return ""
+        if mid.startswith("uid-"):
+            subj = (obj.subject or "").strip()
+            return f"https://mail.google.com/mail/u/0/#search/{quote(subj)}" if subj else ""
+        clean = mid.strip("<>")
+        return f"https://mail.google.com/mail/u/0/#search/{quote(f'rfc822msgid:{clean}')}"

@@ -21,12 +21,32 @@ logger = logging.getLogger(__name__)
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-# Mutual exclusion with SMITH: skip Colombian bank alerts and DIAN e-invoices when enabled.
+# Mutual exclusion with SMITH: skip Colombian bank alerts, statements, and DIAN e-invoices when enabled.
 SMITH_FINANCE_TOKENS = (
     "bancolombia", "davivienda", "daviplata", "davibank", "bancodebogota",
     "bbva", "nequi", "@nu.", "nu.com", "colpatria", "scotiabank",
     "avvillas", "itau", "falabella", "bancoagrario", "lulo", "rappipay",
-    "pibank", "bancopopular", "placetopay", "dian.gov.co", "facturacionelectronica",
+    "pibank", "bancopopular", "banco popular", "placetopay", "dian.gov.co",
+    "facturacionelectronica", "tuya.com", "serfinanza", "bancoomeva",
+    "cencosud", "pichincha", "credibanco", "redeban", "pse.com.co", "suplus",
+)
+
+SMITH_FINANCE_SUBJECTS = (
+    "estado de cuenta", "extracto", "tarjeta de credito", "tarjeta de crédito",
+    "pago minimo", "pago mínimo", "factura electronica", "factura electrónica",
+    "comprobante de pago", "notificacion de compra", "notificación de compra",
+    "aviso de transaccion", "aviso de transacción", "visa ", "mastercard",
+)
+
+# Short-lived OTP / 2FA / login codes should never create assistant to-do actions.
+OTP_KEYWORDS = (
+    "codigo de verificacion", "código de verificación",
+    "codigo de activacion", "código de activación",
+    "codigo de seguridad", "código de seguridad",
+    "clave dinamica", "clave dinámica",
+    "codigo temporal", "código temporal",
+    "verification code", "activation code", "one-time password", "security code",
+    "expira en 5 minutos", "expira en 10 minutos", "expires in 5 minutes",
 )
 
 BULK_HEADERS = ("List-Unsubscribe", "List-Unsubscribe-Post", "X-Campaign-ID", "X-SFMC-Stack")
@@ -52,7 +72,9 @@ Analiza este correo personal y responde EXCLUSIVAMENTE con un JSON válido:
     {"title": "Nombre de la cita", "provider": "Médico/Entidad", "category": "MEDICAL|LAB|PERSONAL|WORK|OTHER", "starts_at": "YYYY-MM-DDTHH:MM o null", "location": "", "prep_notes": "ej. Ayuno 8h"}
   ]
 }
-Reglas: si es ruido o promoción disfrazada, usa classification=NOISE y listas vacías."""
+Reglas estrictas:
+- Si es ruido, promoción, newsletter, código OTP / verificación temporal (2FA / activación de billetera) o estado de cuenta/extracto bancario, usa classification=NOISE y listas vacías.
+- Solo crea suggested_actions si hay una acción real y útil que el usuario deba hacer después de leer el correo."""
 
 
 def _decode_hdr(raw: str | None) -> str:
@@ -109,15 +131,23 @@ def _match_trusted(sender: str, sources: list[TrustedSource]) -> TrustedSource |
     return None
 
 
-def _passes_stage1(msg, sender: str, subject: str, has_pdf: bool, trusted: TrustedSource | None, ignore_finance: bool) -> bool:
+def _passes_stage1(msg, sender: str, subject: str, body: str, has_pdf: bool, trusted: TrustedSource | None, ignore_finance: bool) -> bool:
     """Cheap deterministic gate before spending any LLM tokens."""
     if trusted is not None:
         return True
     s_low = sender.lower()
     subj_low = subject.lower()
+    head_low = f"{subj_low} {(body or '')[:400].lower()}"
 
-    if ignore_finance and any(tok in s_low for tok in SMITH_FINANCE_TOKENS):
+    # Always drop transient OTP / 2FA / wallet activation codes
+    if any(kw in head_low for kw in OTP_KEYWORDS):
         return False
+
+    if ignore_finance:
+        if any(tok in s_low for tok in SMITH_FINANCE_TOKENS):
+            return False
+        if any(kw in subj_low for kw in SMITH_FINANCE_SUBJECTS):
+            return False
 
     # Keep appointment / health / urgent emails even if sent from automated portals
     if any(kw in subj_low for kw in IMPORTANT_KEYWORDS):
@@ -224,7 +254,7 @@ def scan_mailbox(mb: MailboxConnection, *, max_messages: int = 40) -> dict:
             body, pdfs = _extract_body_and_pdfs(msg)
             trusted = _match_trusted(sender, trusted_sources)
 
-            if not _passes_stage1(msg, sender, subject, bool(pdfs), trusted, user.ignore_finance_emails):
+            if not _passes_stage1(msg, sender, subject, body, bool(pdfs), trusted, user.ignore_finance_emails):
                 continue
 
             try:
